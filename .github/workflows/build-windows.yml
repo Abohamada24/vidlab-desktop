@@ -1,0 +1,78 @@
+name: Build Windows x64
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          architecture: x64
+
+      - name: Install Python packages
+        run: |
+          python -m pip install --upgrade pip
+          pip install PySide6-Essentials==6.8.1.1 python-vlc==3.0.21203 pyinstaller==6.11.1
+
+      - name: Fetch the VLC runtime (libVLC 3.0.21 win64)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://download.videolan.org/pub/videolan/vlc/3.0.21/win64/vlc-3.0.21-win64.zip" -OutFile vlc.zip
+          Expand-Archive vlc.zip -DestinationPath vlcx
+          Move-Item vlcx/vlc-3.0.21 vlc
+          if (-not (Test-Path vlc/libvlc.dll)) { throw "libvlc.dll missing from the VLC package" }
+
+      - name: Build the app
+        run: >
+          pyinstaller --noconfirm --clean --windowed --name VidLab
+          --add-data "vlc;vlc"
+          --exclude-module PySide6.QtQml --exclude-module PySide6.QtQuick --exclude-module tkinter
+          vidlab_desktop.py
+
+      - name: Check the build output
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "dist/VidLab/VidLab.exe")) { throw "VidLab.exe was not produced" }
+          Get-ChildItem dist/VidLab | Select-Object Name
+
+      - name: Package
+        shell: pwsh
+        run: Compress-Archive -Path dist/VidLab/* -DestinationPath VidLab-Windows-x64.zip
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VidLab-Windows-x64
+          path: VidLab-Windows-x64.zip
+
+      - name: Publish the release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: VidLab 1.0.0 - Windows x64
+          body: |
+            Native Windows player built on libVLC 3 (the VLC engine).
+
+            **Download:** VidLab-Windows-x64.zip, unzip it anywhere, run VidLab.exe.
+
+            What works in this build:
+            - Plays every format the VLC engine plays (MP4, MKV, AVI, TS, WebM, FLV...).
+            - Arabic subtitles render shaped and right-to-left, never reversed.
+            - External subtitles that sit next to the video load by themselves, Arabic first.
+            - Embedded MKV subtitle tracks are detected; an Arabic track is chosen automatically.
+            - Subtitle menu: pick any track, load any .srt/.ass file, shift the timing, change size, colour, outline, position and font.
+            - Audio track switching, audio delay, volume, speed, fullscreen, screenshots, playlist for a whole folder, remembers your choices per file.
+
+            Notes: first release, so expect rough edges in the UI; playback and subtitles are the parts that were tested.
+          files: VidLab-Windows-x64.zip
+          fail_on_unmatched_files: true
