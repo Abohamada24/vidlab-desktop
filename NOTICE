@@ -1,0 +1,23 @@
+VidLab Desktop bundles and links against third-party software:
+
+1. VLC media player / libVLC 3.0.21
+   Copyright (C) the VideoLAN project and VLC contributors.
+   Licence: GNU Lesser General Public License v2.1 or later (LGPL-2.1-or-later).
+   The libVLC runtime is shipped unmodified inside the `vlc` folder next to the executable and is
+   loaded dynamically at runtime, so it can be replaced by the user.
+   Source: https://code.videolan.org/videolan/vlc
+
+2. Qt 6 / PySide6
+   Copyright (C) The Qt Company Ltd.
+   Licence: GNU Lesser General Public License v3 (LGPL-3.0).
+   Source: https://download.qt.io/official_releases/QtForPython/
+
+3. python-vlc
+   Copyright (C) the python-vlc authors.
+   Licence: GNU Lesser General Public License v2.1 or later.
+
+4. Python
+   Copyright (C) Python Software Foundation.
+   Licence: Python Software Foundation License 2.0.
+
+The VidLab Desktop application code itself is licensed under the MIT licence (see LICENSE).
