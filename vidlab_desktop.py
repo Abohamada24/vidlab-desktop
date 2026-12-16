@@ -335,28 +335,37 @@ class Player:
         delay = self.sub_delay()
         spu = self.current_spu()
         if self.mp is not None:
-            self.mp.stop()
+            try:
+                self.mp.stop()
+            except Exception:
+                pass
+            try:
+                self.mp.release()
+            except Exception:
+                pass
+            self.mp = None
+        if self.inst is not None:
+            try:
+                self.inst.release()
+            except Exception:
+                pass
+            self.inst = None
         self.build()
         if path:
-            self.open(path, autoplay=False)
-            QTimer.singleShot(400, lambda: self._restore(position, playing, delay, spu))
+            self.open(path, autoplay=playing)
+            QTimer.singleShot(1500, lambda: self._restore(position, delay, spu))
         self.attach_target()
 
-    def _restore(self, position, playing, delay, spu):
-        if spu is not None:
-            try:
-                self.mp.video_set_spu(spu)
-            except Exception:
-                pass
-        if delay:
-            try:
-                self.mp.video_set_spu_delay(delay * 1000)
-            except Exception:
-                pass
-        if position:
-            self.mp.set_time(position)
-        if playing:
-            self.mp.play()
+    def _restore(self, position, delay, spu):
+        try:
+            if spu is not None and spu >= 0:
+                self.mp.video_set_spu(int(spu))
+            if delay:
+                self.mp.video_set_spu_delay(int(delay * 1000))
+            if position > 0:
+                self.mp.set_time(int(position))
+        except Exception:
+            pass
 
     # -- window handle ----------------------------------------------------
     def attach_target(self, widget=None):
@@ -625,7 +634,7 @@ class SubtitleStyleDialog(QDialog):
         form.addRow("", self.bold)
 
         note = QLabel(
-            "Changes restart the current file at the same second.\n"
+            "Saved style applies to the next video you open.\n"
             "Arabic text is shaped and right-aligned by the player automatically."
         )
         note.setWordWrap(True)
@@ -1325,8 +1334,9 @@ class MainWindow(QMainWindow):
 
             style = dialog.result_style()
             self.settings.setValue("sub_style", json.dumps(style))
-            self.player.rebuild()
-            self.statusBar().showMessage("Subtitle style applied", 4000)
+            self.statusBar().showMessage(
+                "Subtitle style saved - it applies to the next video you open", 6000
+            )
 
     def _set_on_top(self, on):
         flags = self.windowFlags()
