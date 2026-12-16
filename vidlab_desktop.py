@@ -18,6 +18,7 @@ import hashlib
 import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, QSize, Qt, QTimer, QUrl, Signal
@@ -218,6 +219,43 @@ def find_sidecar_subtitles(video: Path):
     return [(Path(path), lang) for _rank, _len, path, lang in found]
 
 
+def utf8_subtitle_copy(path) -> str:
+    """Return a path to a UTF-8 version of a subtitle file.
+
+    VLC guesses UTF-8 and otherwise falls back to CP1252, which turns an Arabic
+    subtitle saved in Windows-1256 into mojibake. Decode those here and hand VLC
+    a UTF-8 copy instead.
+    """
+    source = Path(path)
+    try:
+        raw = source.read_bytes()
+    except OSError:
+        return str(source)
+    for encoding in ("utf-8-sig", "utf-8"):
+        try:
+            raw.decode(encoding)
+            return str(source)
+        except UnicodeDecodeError:
+            continue
+    best = None
+    for encoding in ("cp1256", "cp1252"):
+        try:
+            text = raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+        arabic = sum(1 for char in text if "\u0600" <= char <= "\u06ff")
+        if arabic and (best is None or arabic > best[1]):
+            best = (encoding, arabic, text)
+    if best is None:
+        return str(source)
+    target = Path(tempfile.gettempdir()) / (source.stem + ".utf8" + source.suffix)
+    try:
+        target.write_text(best[2], encoding="utf-8")
+    except OSError:
+        return str(source)
+    return str(target)
+
+
 DEFAULT_SUB_STYLE = {
     "size": 22,          # VLC relative font size
     "color": "#FFFFFF",
@@ -362,7 +400,7 @@ class Player:
 
     def load_subtitle(self, path: str):
         try:
-            uri = Path(path).resolve().as_uri()
+            uri = Path(utf8_subtitle_copy(path)).resolve().as_uri()
             self.mp.add_slave(vlc.MediaSlaveType.subtitle, uri, True)
             self._subtitle_file = str(path)
             return True
