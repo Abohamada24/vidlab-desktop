@@ -256,8 +256,24 @@ def utf8_subtitle_copy(path) -> str:
     return str(target)
 
 
+# VLC's --freetype-rel-fontsize is a denominator: 12 is VLC's own default,
+# smaller numbers give bigger text. The UI exposes 1 (smallest) .. 10 (biggest).
+SUB_SIZE_LEVELS = {1: 22, 2: 19, 3: 17, 4: 15, 5: 13, 6: 11, 7: 10, 8: 9, 9: 8, 10: 7}
+DEFAULT_SUB_SIZE_LEVEL = 5
+
+
+def rel_fontsize(level) -> int:
+    try:
+        level = int(level)
+    except (TypeError, ValueError):
+        level = DEFAULT_SUB_SIZE_LEVEL
+    if level > 10:                      # old settings stored the raw rel value
+        return max(4, level)
+    return SUB_SIZE_LEVELS.get(level, SUB_SIZE_LEVELS[DEFAULT_SUB_SIZE_LEVEL])
+
+
 DEFAULT_SUB_STYLE = {
-    "size": 22,          # VLC relative font size
+    "size": DEFAULT_SUB_SIZE_LEVEL,
     "color": "#FFFFFF",
     "outline": 1,
     "bg_opacity": 0,
@@ -303,7 +319,7 @@ class Player:
             "--no-metadata-network-access",
             "--no-plugins-cache",
             "--sub-language=ar,ara,arabic,en,eng",
-            f"--freetype-rel-fontsize={int(style['size'])}",
+            f"--freetype-rel-fontsize={rel_fontsize(style['size'])}",
             f"--freetype-color={QColor(style['color']).rgb() & 0xFFFFFF}",
             f"--freetype-outline-thickness={int(style['outline'])}",
             f"--freetype-background-opacity={int(style['bg_opacity'])}",
@@ -323,6 +339,25 @@ class Player:
         if self.inst is None:
             raise RuntimeError("libVLC could not be started")
         self.mp = self.inst.media_player_new()
+
+    def shutdown(self):
+        """Release the media player and the libVLC instance."""
+        if self.mp is not None:
+            try:
+                self.mp.stop()
+            except Exception:
+                pass
+            try:
+                self.mp.release()
+            except Exception:
+                pass
+            self.mp = None
+        if self.inst is not None:
+            try:
+                self.inst.release()
+            except Exception:
+                pass
+            self.inst = None
 
     def rebuild(self):
         """Recreate the instance so subtitle style changes take effect."""
@@ -594,9 +629,16 @@ class SubtitleStyleDialog(QDialog):
         form = QFormLayout(self)
 
         self.size = QSpinBox()
-        self.size.setRange(10, 60)
-        self.size.setValue(int(self.style["size"]))
-        self.size.setSuffix("  (bigger = larger text)")
+        self.size.setRange(1, 10)
+        raw = self.style["size"]
+        try:
+            raw = int(raw)
+        except (TypeError, ValueError):
+            raw = DEFAULT_SUB_SIZE_LEVEL
+        if raw > 10:  # old raw rel value -> nearest level
+            raw = min(SUB_SIZE_LEVELS, key=lambda lvl: abs(SUB_SIZE_LEVELS[lvl] - raw))
+        self.size.setValue(raw)
+        self.size.setSuffix("   (1 = small, 10 = big)")
         form.addRow("Text size", self.size)
 
         self.color_button = QPushButton()
@@ -634,7 +676,7 @@ class SubtitleStyleDialog(QDialog):
         form.addRow("", self.bold)
 
         note = QLabel(
-            "Saved style applies to the next video you open.\n"
+            "Applies right away; playback continues from the same second.\n"
             "Arabic text is shaped and right-aligned by the player automatically."
         )
         note.setWordWrap(True)
@@ -1334,9 +1376,48 @@ class MainWindow(QMainWindow):
 
             style = dialog.result_style()
             self.settings.setValue("sub_style", json.dumps(style))
-            self.statusBar().showMessage(
-                "Subtitle style saved - it applies to the next video you open", 6000
-            )
+            self._restart_with_new_style()
+            self.statusBar().showMessage("Subtitle style applied", 4000)
+
+    def _restart_with_new_style(self):
+        """Reload the engine with the new subtitle style, resuming where it was.
+
+        libVLC 3 reads the subtitle text renderer options when the engine starts,
+        so the style cannot be changed on a live player. The engine is rebuilt
+        onto a fresh video surface and playback continues from the same second.
+        """
+        path = self.player.current_path()
+        position = self.player.position()
+        was_playing = self.player.is_playing()
+        spu = self.player.current_spu()
+        delay = self.player.sub_delay()
+        self.player.shutdown()
+        layout = self.centralWidget().layout()
+        old_surface = self.video
+        self.video = VideoSurface(self)
+        layout.insertWidget(0, self.video, 1)
+        old_surface.setParent(None)
+        old_surface.deleteLater()
+        self.player.build()
+        self.player.attach_target(self.video)
+        if path:
+            self._start_current(autoplay=was_playing)
+            QTimer.singleShot(1400, lambda: self._restore_after_style(position, spu, delay))
+        else:
+            self.player.attach_target(self.video)
+
+    def _restore_after_style(self, position, spu, delay):
+        """Put the subtitle track, the delay and the position back after a style restart."""
+        try:
+            current = self.player.current_spu()
+            if (current in (None, -1)) and spu is not None and int(spu) >= 0:
+                self.player.select_subtitle(int(spu))
+            if delay:
+                self.player.set_sub_delay(int(delay))
+            if position and position > 0:
+                self.player.seek_to(int(position))
+        except Exception:
+            pass
 
     def _set_on_top(self, on):
         flags = self.windowFlags()
