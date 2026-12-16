@@ -45,6 +45,18 @@ jobs:
           if (-not (Test-Path "dist/VidLab/VidLab.exe")) { throw "VidLab.exe was not produced" }
           Get-ChildItem dist/VidLab | Select-Object Name
 
+      - name: Smoke test the built app
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "dist/VidLab/_internal/vlc/libvlc.dll")) { throw "the bundled VLC runtime is missing from the build" }
+          $proc = Start-Process -FilePath "dist/VidLab/VidLab.exe" -PassThru
+          Start-Sleep -Seconds 20
+          $running = Get-Process -Id $proc.Id -ErrorAction SilentlyContinue
+          if (-not $running) { throw "VidLab.exe exited within 20 seconds: the bundle does not start on Windows" }
+          $title = $running.MainWindowTitle
+          Write-Host "VidLab.exe is running. Window title: '$title'"
+          Stop-Process -Id $proc.Id -Force
+
       - name: Package
         shell: pwsh
         run: Compress-Archive -Path dist/VidLab/* -DestinationPath VidLab-Windows-x64.zip
