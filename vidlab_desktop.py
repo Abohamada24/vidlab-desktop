@@ -782,9 +782,12 @@ class SyncSettingsDialog(QDialog):
         self.dry_run.setEnabled(live_possible)
         outer.addWidget(self.dry_run)
 
+        store = bool(syncmod is not None and syncmod.secret_store_available())
         note = QLabel(
-            "Tokens and passwords are kept in memory for this session only. They are not "
-            "written to disk; a later build will put them in the Windows credential store."
+            "Tokens and passwords go to the Windows credential store."
+            if store else
+            "Tokens and passwords are kept in memory for this session only (no credential "
+            "store in this build), and are never written to disk."
         )
         note.setWordWrap(True)
         outer.addWidget(note)
@@ -833,11 +836,62 @@ class SyncSettingsDialog(QDialog):
         for stale in ("sync/simkl/token", "sync/anilist/token", "sync/anidb/password"):
             s.remove(stale)
         s.sync()
-        return {
+        secrets = {
             "simkl": self.simkl_token.text().strip(),
             "anilist": self.anilist_token.text().strip(),
             "anidb": self.anidb_pass.text(),
         }
+        if syncmod is not None and syncmod.secret_store_available():
+            for name, value in (("simkl-token", secrets["simkl"]),
+                                ("anilist-token", secrets["anilist"]),
+                                ("anidb-password", secrets["anidb"])):
+                syncmod.save_secret(name, value)
+        return secrets
+
+
+
+class ConfirmMatchDialog(QDialog):
+    """Nothing is written until the user agrees with this title and episode."""
+
+    def __init__(self, path, guess, candidates, reason, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Confirm what will be marked watched")
+        outer = QVBoxLayout(self)
+        outer.addWidget(QLabel(f"<b>{Path(str(path)).name}</b>"))
+        outer.addWidget(QLabel(f"Reason for asking: {reason}"))
+
+        form = QFormLayout()
+        self.candidates = QComboBox()
+        for item in candidates[:5]:
+            label = f"{item.get('title')} ({item.get('episodes') or '?'} episodes, {item.get('year') or '?'})"
+            self.candidates.addItem(label, item)
+        if not candidates:
+            self.candidates.addItem("no candidate found", None)
+        form.addRow("Title", self.candidates)
+
+        self.season = QSpinBox()
+        self.season.setRange(0, 200)
+        self.season.setValue(int(guess.season or 1))
+        form.addRow("Season", self.season)
+
+        self.episode = QSpinBox()
+        self.episode.setRange(0, 5000)
+        self.episode.setValue(int(guess.episode or 0))
+        form.addRow("Episode", self.episode)
+        outer.addLayout(form)
+
+        outer.addWidget(QLabel(
+            "Check these against the file before confirming: split cours, specials and "
+            "absolute numbering often differ between services."
+        ))
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText("Confirm and mark watched")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        outer.addWidget(buttons)
+
+    def choice(self):
+        return self.candidates.currentData(), self.season.value(), self.episode.value()
 
 
 class MainWindow(QMainWindow):
@@ -1321,12 +1375,29 @@ class MainWindow(QMainWindow):
         path = self.player.current_path()
         if not path or self.sync is None:
             return
-
-        def job():
-            self.sync.match(path)
-            return self.sync.mark_watched(path)
-
-        self._sync_run(job, "Mark watched")
+        try:
+            result = self.sync.match(path)
+        except Exception as error:                      # noqa: BLE001
+            self.statusBar().showMessage(f"Match failed: {error}", 6000)
+            return
+        guess = result["guess"]
+        reason = self.sync.confirmation_needed(path)
+        if reason:
+            dialog = ConfirmMatchDialog(path, guess, result.get("anilist") or [], reason, self)
+            if dialog.exec() != QDialog.Accepted:
+                self.statusBar().showMessage("Not marked - cancelled", 4000)
+                return
+            media, season, episode = dialog.choice()
+            if not media:
+                self.statusBar().showMessage("Nothing to write without a confirmed title", 6000)
+                return
+            guess.episode = episode
+            guess.season = season
+            self.sync.confirm(path, media.get("id"), episode, season, media.get("title") or "")
+            self.statusBar().showMessage(
+                f"Confirmed: {media.get('title')} episode {episode}", 6000
+            )
+        self._sync_run(lambda: self.sync.mark_watched(path), "Mark watched")
 
     def _sync_match_file(self, path):
         if self.sync is None:

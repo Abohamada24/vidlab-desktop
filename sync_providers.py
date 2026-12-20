@@ -36,6 +36,44 @@ import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
+try:                                    # optional: Windows Credential Manager
+    import keyring
+except Exception:                       # noqa: BLE001
+    keyring = None
+
+KEYRING_SERVICE = "VidLab-watch-sync"
+
+
+def secret_store_available() -> bool:
+    return keyring is not None
+
+
+def save_secret(name, value) -> bool:
+    """Store a token/password in the OS credential store, never as plain text on disk."""
+    if keyring is None:
+        return False
+    try:
+        if value:
+            keyring.set_password(KEYRING_SERVICE, name, value)
+        else:
+            try:
+                keyring.delete_password(KEYRING_SERVICE, name)
+            except Exception:           # noqa: BLE001
+                pass
+        return True
+    except Exception:                   # noqa: BLE001
+        return False
+
+
+def load_secret(name) -> str:
+    if keyring is None:
+        return ""
+    try:
+        return keyring.get_password(KEYRING_SERVICE, name) or ""
+    except Exception:                   # noqa: BLE001
+        return ""
+
+
 USER_AGENT = "VidLab/1.1 (Windows)"
 SIMKL_BASE = "https://api.simkl.com"
 ANILIST_GRAPHQL = "https://graphql.anilist.co"
@@ -171,7 +209,8 @@ class SimklClient:
 
     name = "Simkl"
 
-    def __init__(self, client_id="", token="", dry_run=True):
+    def __init__(self, client_id="", token="", dry_run=True, base_url=None):
+        self.base_url = base_url or SIMKL_BASE
         self.client_id = client_id
         self.token = token
         self.dry_run = dry_run or not LIVE_SYNC
@@ -183,7 +222,7 @@ class SimklClient:
             return {"result": "DRY_RUN", "user_code": "DRY-RUN",
                     "verification_uri": "https://simkl.com/pin", "interval": 5}
         status, payload = _request(
-            f"{SIMKL_BASE}/oauth/pin?client_id={urllib.parse.quote(self.client_id)}"
+            f"{self.base_url}/oauth/pin?client_id={urllib.parse.quote(self.client_id)}"
         )
         return payload
 
@@ -191,7 +230,7 @@ class SimklClient:
         if self.dry_run or not self.client_id:
             return {"result": "DRY_RUN"}
         status, payload = _request(
-            f"{SIMKL_BASE}/oauth/pin/{urllib.parse.quote(user_code)}"
+            f"{self.base_url}/oauth/pin/{urllib.parse.quote(user_code)}"
             f"?client_id={urllib.parse.quote(self.client_id)}"
         )
         if payload.get("access_token"):
@@ -202,7 +241,7 @@ class SimklClient:
     def search(self, guess: MediaGuess):
         query = urllib.parse.quote(guess.title)
         kind = "anime" if (guess.season or 1) else "tv"
-        url = f"{SIMKL_BASE}/search/{kind}?q={query}&client_id={urllib.parse.quote(self.client_id)}"
+        url = f"{self.base_url}/search/{kind}?q={query}&client_id={urllib.parse.quote(self.client_id)}"
         if not self.client_id:          # lookups are read-only, so dry run does not block them
             return []
         status, payload = _request(url)
@@ -242,7 +281,7 @@ class SimklClient:
                 "number": int(guess.season or 1),
                 "episodes": [{"number": int(guess.episode)}],
             }])]}
-        url = f"{SIMKL_BASE}/sync/history?client_id={urllib.parse.quote(self.client_id)}"
+        url = f"{self.base_url}/sync/history?client_id={urllib.parse.quote(self.client_id)}"
         if self.dry_run or not self.token:
             self.sent.append(("POST", url, body))
             return {"dry_run": True, "url": url, "body": body}
@@ -253,7 +292,7 @@ class SimklClient:
     def scrobble(self, action, guess: MediaGuess, progress: float, ids: dict | None = None):
         """action: start | pause | stop | checkin"""
         body = self._payload(guess, progress, ids)
-        url = f"{SIMKL_BASE}/scrobble/{action}?client_id={urllib.parse.quote(self.client_id)}"
+        url = f"{self.base_url}/scrobble/{action}?client_id={urllib.parse.quote(self.client_id)}"
         if self.dry_run or not self.token:
             self.sent.append(("POST", url, body))
             return {"dry_run": True, "url": url, "body": body}
@@ -300,7 +339,8 @@ class AniListClient:
 
     name = "AniList"
 
-    def __init__(self, token="", dry_run=True):
+    def __init__(self, token="", dry_run=True, base_url=None):
+        self.base_url = base_url or ANILIST_GRAPHQL
         self.token = token
         self.dry_run = dry_run or not LIVE_SYNC
         self.sent = []
@@ -309,7 +349,7 @@ class AniListClient:
         headers = {}
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
-        return _request(ANILIST_GRAPHQL, method="POST",
+        return _request(self.base_url, method="POST",
                         body={"query": query, "variables": variables}, headers=headers)
 
     def search(self, guess: MediaGuess):
@@ -325,6 +365,37 @@ class AniListClient:
             }
             for item in media
         ]
+
+    def get_entry(self, media_id):
+        """Current list entry for a media id, or None. Read-only."""
+        query = """
+        query ($id: Int) {
+          Media(id: $id) {
+            mediaListEntry { id progress status }
+          }
+        }
+        """
+        status, payload = self._graphql(query, {"id": int(media_id)})
+        if status != 200 or not payload:
+            return None
+        media = ((payload.get("data") or {}).get("Media") or {})
+        return media.get("mediaListEntry")
+
+    def apply_progress(self, media_id, episode, total_episodes=None):
+        """Write progress only when it moves forward and the entry is still running.
+
+        Rules: never lower progress, never touch COMPLETED / DROPPED / PAUSED,
+        and mark COMPLETED only when the episode count is known and reached.
+        """
+        entry = self.get_entry(media_id) if not self.dry_run else None
+        if entry:
+            status = (entry.get("status") or "").upper()
+            if status in ("COMPLETED", "DROPPED", "PAUSED"):
+                return {"skipped": True, "reason": f"list entry is {status}", "entry": entry}
+            if int(entry.get("progress") or 0) >= int(episode):
+                return {"skipped": True, "reason": "progress would not increase", "entry": entry}
+        finished = bool(total_episodes and int(episode) >= int(total_episodes))
+        return self.set_progress(media_id, episode, total_episodes, finished=finished)
 
     def set_progress(self, media_id, episode, total_episodes=None, finished=False):
         status = "COMPLETED" if finished else "CURRENT"
@@ -589,6 +660,7 @@ class SyncManager:
         self.anidb = AniDbClient(dry_run=dry_run)
         self.events: list[SyncEvent] = []
         self.matches: dict[str, dict] = {}
+        self.confirmed: dict[str, dict] = {}
         if settings is not None:
             self.load(settings)
 
@@ -607,6 +679,9 @@ class SyncManager:
         for stale in ("sync/simkl/token", "sync/anilist/token", "sync/anidb/password"):
             if settings.contains(stale):
                 settings.remove(stale)
+        self.simkl.token = load_secret("simkl-token")
+        self.anilist.token = load_secret("anilist-token")
+        self.anidb.password = load_secret("anidb-password")
 
     def enabled(self):
         return {
@@ -654,21 +729,51 @@ class SyncManager:
             events.extend(self.mark_watched(path, guess))
         return events
 
+    def confirm(self, path, media_id, episode, season=None, title=""):
+        """Record the user's explicit confirmation for one file."""
+        self.confirmed[str(path)] = {
+            "media_id": int(media_id), "episode": int(episode),
+            "season": int(season) if season is not None else None, "title": title,
+        }
+        return self.confirmed[str(path)]
+
+    def confirmation_needed(self, path):
+        """Why this file needs a human decision before anything is written."""
+        if str(path) in self.confirmed:
+            return None
+        guess = self._guess(path)
+        if guess.episode is None:
+            return "no episode number in the file name"
+        cached = self.matches.get(str(path)) or {}
+        candidates = cached.get("anilist") or []
+        if not candidates:
+            return "no match found yet"
+        if len(candidates) > 1:
+            titles = {(c.get("title") or "").lower() for c in candidates[:3]}
+            if len(titles) > 1:
+                return "more than one possible title"
+        return None
+
     def mark_watched(self, path, guess=None):
         """Mark the episode/film watched on every provider that can."""
         guess = guess or self._guess(path)
         if str(path) not in self.matches:
             self.match(path, guess)
+        reason = self.confirmation_needed(path)
+        if reason:
+            return [SyncEvent(provider="Match", action="needs confirmation", ok=False,
+                              detail=reason, payload={"reason": reason})]
         results = []
         if guess.episode is not None:
+            confirmed = self.confirmed.get(str(path)) or {}
             media = self._anilist_match(path)
+            if confirmed.get("media_id"):
+                media = {"id": confirmed["media_id"], "episodes": (media or {}).get("episodes")}
             if media:
                 results.append(self._record(
                     "AniList", "progress",
-                    self.anilist.set_progress(media["id"], guess.episode,
-                                              media.get("episodes"),
-                                              finished=bool(media.get("episodes")
-                                                            and guess.episode >= media["episodes"]))
+                    self.anilist.apply_progress(media["id"], guess.episode,
+                                                media.get("episodes"))
                 ))
             anidb_entry = self._anidb_match(path)
             if anidb_entry:
