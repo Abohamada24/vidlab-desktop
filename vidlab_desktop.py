@@ -1920,6 +1920,8 @@ def _selftest() -> int:
     build workflow reads back.
     """
     report = {"sync": syncmod is not None, "app": APP_VERSION}
+    if syncmod is not None:
+        report["keystore"] = syncmod.secret_store_available()
     try:
         report["libvlc"] = vlc.libvlc_get_version()
         if isinstance(report["libvlc"], bytes):
