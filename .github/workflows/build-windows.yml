@@ -22,7 +22,10 @@ jobs:
       - name: Install Python packages
         run: |
           python -m pip install --upgrade pip
-          pip install PySide6-Essentials==6.8.1.1 python-vlc==3.0.21203 pyinstaller==6.11.1
+          pip install PySide6-Essentials==6.8.1.1 python-vlc==3.0.21203 pyinstaller==6.11.1 keyring==25.5.0
+
+      - name: Run the sync tests (mock servers, no real accounts)
+        run: python test_sync.py
 
       - name: Fetch the VLC runtime (libVLC 3.0.21 win64)
         shell: pwsh
@@ -37,6 +40,7 @@ jobs:
           pyinstaller --noconfirm --clean --windowed --name VidLab
           --add-data "vlc;vlc"
           --exclude-module PySide6.QtQml --exclude-module PySide6.QtQuick --exclude-module tkinter
+          --hidden-import keyring --hidden-import keyring.backends.Windows --collect-submodules keyring
           vidlab_desktop.py
 
       - name: Check the build output
