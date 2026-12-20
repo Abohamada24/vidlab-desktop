@@ -18,7 +18,16 @@ import hashlib
 import os
 import re
 import sys
+import json
 import tempfile
+import urllib.parse
+import threading
+import queue as _queue
+
+try:                                    # sync is optional; the player works without it
+    import sync_providers as syncmod
+except Exception:                       # noqa: BLE001
+    syncmod = None
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, QSize, Qt, QTimer, QUrl, Signal
@@ -45,6 +54,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
@@ -423,12 +433,19 @@ class Player:
 
     # -- media ------------------------------------------------------------
     def current_path(self):
+        """The playing file as a real filesystem path (MRLs are URL-escaped)."""
         if self.media is None:
             return None
         try:
-            return decode(self.media.get_mrl()).replace("file://", "", 1)
+            mrl = decode(self.media.get_mrl())
         except Exception:
             return None
+        if mrl.startswith("file://"):
+            mrl = mrl[7:]
+        mrl = urllib.parse.unquote(mrl)
+        if re.match(r"^/[A-Za-z]:", mrl):
+            mrl = mrl[1:]
+        return mrl
 
     def open(self, path: str, autoplay=True, subtitle_file=None):
         path = str(path)
@@ -713,6 +730,98 @@ class SubtitleStyleDialog(QDialog):
         }
 
 
+
+class SyncSettingsDialog(QDialog):
+    """Where the watch-sync accounts are set up. Nothing is stored in the repo."""
+
+    def __init__(self, settings: QSettings, parent=None):
+        super().__init__(parent)
+        self.settings = settings
+        self.setWindowTitle("Watch sync - Simkl, AniList, AniDB")
+        self.resize(620, 460)
+        outer = QVBoxLayout(self)
+
+        intro = QLabel(
+            "VidLab reports what you watch to these services. Each one needs its own "
+            "app registration: Simkl needs a client ID from your developer settings, "
+            "AniList needs an access token, AniDB needs your account plus a registered "
+            "client name and version. Keys stay on this computer."
+        )
+        intro.setWordWrap(True)
+        outer.addWidget(intro)
+
+        form = QFormLayout()
+        self.simkl_client = QLineEdit(str(settings.value("sync/simkl/client_id", "") or ""))
+        form.addRow("Simkl client ID", self.simkl_client)
+        self.simkl_token = QLineEdit(str(settings.value("sync/simkl/token", "") or ""))
+        self.simkl_token.setEchoMode(QLineEdit.Password)
+        form.addRow("Simkl token", self.simkl_token)
+        self.anilist_token = QLineEdit(str(settings.value("sync/anilist/token", "") or ""))
+        self.anilist_token.setEchoMode(QLineEdit.Password)
+        form.addRow("AniList token", self.anilist_token)
+        self.anidb_user = QLineEdit(str(settings.value("sync/anidb/username", "") or ""))
+        form.addRow("AniDB user", self.anidb_user)
+        self.anidb_pass = QLineEdit(str(settings.value("sync/anidb/password", "") or ""))
+        self.anidb_pass.setEchoMode(QLineEdit.Password)
+        form.addRow("AniDB password", self.anidb_pass)
+        self.anidb_client = QLineEdit(str(settings.value("sync/anidb/client", "vidlab") or "vidlab"))
+        form.addRow("AniDB client name", self.anidb_client)
+        self.anidb_version = QSpinBox()
+        self.anidb_version.setRange(1, 999)
+        self.anidb_version.setValue(int(settings.value("sync/anidb/client_version", 1) or 1))
+        form.addRow("AniDB client version", self.anidb_version)
+        outer.addLayout(form)
+
+        self.dry_run = QCheckBox("Dry run - log what would be sent, send nothing")
+        self.dry_run.setChecked(str(settings.value("sync/dry_run", "true")).lower() != "false")
+        outer.addWidget(self.dry_run)
+
+        self.result_label = QLabel("")
+        self.result_label.setWordWrap(True)
+        outer.addWidget(self.result_label)
+
+        test_button = QPushButton("Test AniList search (read-only)")
+        test_button.clicked.connect(self._test_anilist)
+        outer.addWidget(test_button)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        outer.addWidget(buttons)
+
+    def _test_anilist(self):
+        if syncmod is None:
+            self.result_label.setText("Sync module missing from this build.")
+            return
+        client = syncmod.AniListClient(token=self.anilist_token.text().strip(), dry_run=False)
+        guess = syncmod.parse_filename("Cowboy Bebop S01E01.mkv")
+        try:
+            found = client.search(guess)
+        except Exception as error:                      # noqa: BLE001
+            self.result_label.setText(f"AniList test failed: {error}")
+            return
+        if found:
+            best = found[0]
+            self.result_label.setText(
+                f"AniList reachable. {guess.title!r} -> {best['title']} "
+                f"(id {best['id']}, {best['episodes']} episodes)."
+            )
+        else:
+            self.result_label.setText("AniList reachable but returned nothing.")
+
+    def save(self):
+        s = self.settings
+        s.setValue("sync/simkl/client_id", self.simkl_client.text().strip())
+        s.setValue("sync/simkl/token", self.simkl_token.text().strip())
+        s.setValue("sync/anilist/token", self.anilist_token.text().strip())
+        s.setValue("sync/anidb/username", self.anidb_user.text().strip())
+        s.setValue("sync/anidb/password", self.anidb_pass.text())
+        s.setValue("sync/anidb/client", self.anidb_client.text().strip() or "vidlab")
+        s.setValue("sync/anidb/client_version", self.anidb_version.value())
+        s.setValue("sync/dry_run", "true" if self.dry_run.isChecked() else "false")
+        s.sync()
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -722,6 +831,10 @@ class MainWindow(QMainWindow):
         self.resize(1120, 680)
 
         self.player = Player(self.settings)
+        self.sync = syncmod.SyncManager(self.settings, dry_run=self._dry_run()) if syncmod else None
+        self._sync_queue = _queue.Queue()
+        self._sync_log = []
+        self._sync_was_playing = False
         self.playlist_files: list[Path] = []
         self.current_index = -1
         self._seeking = False
@@ -987,6 +1100,21 @@ class MainWindow(QMainWindow):
         sub_menu.addAction(self.act_style)
         sub_menu.addAction(self.act_cycle_sub)
 
+        sync_menu = bar.addMenu("S&ync")
+        self.act_sync_settings = QAction("Watch sync settings...", self)
+        self.act_sync_settings.triggered.connect(self.open_sync_settings)
+        sync_menu.addAction(self.act_sync_settings)
+        self.act_mark_watched = QAction("Mark this file watched now", self, shortcut="Ctrl+M")
+        self.act_mark_watched.triggered.connect(self.mark_watched_now)
+        sync_menu.addAction(self.act_mark_watched)
+        self.act_sync_log = QAction("Show sync log...", self)
+        self.act_sync_log.triggered.connect(self.show_sync_log)
+        sync_menu.addAction(self.act_sync_log)
+        self.act_dry_run = QAction("Dry run (send nothing)", self, checkable=True)
+        self.act_dry_run.setChecked(self._dry_run())
+        self.act_dry_run.toggled.connect(self._set_dry_run)
+        sync_menu.addAction(self.act_dry_run)
+
         help_menu = bar.addMenu("&Help")
         help_menu.addAction(self.act_shortcuts)
         help_menu.addAction(self.act_about)
@@ -1090,6 +1218,120 @@ class MainWindow(QMainWindow):
         self.addToolBar(bar)
         self.toolbar = bar
 
+    # -- watch sync -------------------------------------------------------
+    def _dry_run(self):
+        return str(self.settings.value("sync/dry_run", "true")).lower() != "false"
+
+    def _set_dry_run(self, on):
+        self.settings.setValue("sync/dry_run", "true" if on else "false")
+        if syncmod:
+            self.sync = syncmod.SyncManager(self.settings, dry_run=on)
+        self.statusBar().showMessage(
+            "Sync dry run ON - nothing will be sent" if on else "Sync dry run OFF - calls are live", 5000
+        )
+
+    def open_sync_settings(self):
+        if syncmod is None:
+            QMessageBox.warning(self, APP_NAME, "This build has no sync module.")
+            return
+        dialog = SyncSettingsDialog(self.settings, self)
+        if dialog.exec() == QDialog.Accepted:
+            dialog.save()
+            self.sync = syncmod.SyncManager(self.settings, dry_run=self._dry_run())
+            self.act_dry_run.setChecked(self._dry_run())
+            self.statusBar().showMessage("Sync settings saved", 4000)
+
+    def _sync_run(self, job, label):
+        """Run a sync job off the GUI thread and report the outcome through the queue."""
+        if self.sync is None:
+            return
+
+        def worker():
+            try:
+                events = job()
+                if isinstance(events, dict):
+                    events = [events]
+                parts = []
+                for event in events or []:
+                    if hasattr(event, "provider"):
+                        provider, action, ok, payload = event.provider, event.action, event.ok, event.payload
+                    elif isinstance(event, dict) and "provider" in event:
+                        provider, action, ok, payload = event["provider"], event["action"], True, None
+                    else:
+                        continue
+                    text = f"{provider} {action} " + ("ok" if ok else "FAILED")
+                    if isinstance(payload, dict):
+                        body = payload.get("body") or payload.get("variables") or payload.get("packet")
+                        if payload.get("dry_run") and body:
+                            text += " [dry run] " + json.dumps(body)[:200]
+                        elif isinstance(payload.get("status"), int):
+                            text += f" (http {payload['status']})"
+                    parts.append(text)
+                self._sync_queue.put(f"{label}: " + ("; ".join(parts) if parts else "nothing to send"))
+            except Exception as error:                  # noqa: BLE001
+                self._sync_queue.put(f"{label}: error {error}")
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _sync_fire(self, kind):
+        path = self.player.current_path()
+        if not path or self.sync is None:
+            return
+        position = max(self.player.position(), 0) / 1000.0
+        duration = max(self.player.length(), 0) / 1000.0
+        if kind == "play":
+            self._sync_run(lambda: self.sync.on_play(path, position, duration), "Play")
+        elif kind == "pause":
+            self._sync_run(lambda: self.sync.on_pause(path, position, duration), "Pause")
+        else:
+            self._sync_run(lambda: self.sync.on_stop(path, position, duration), "Stop")
+
+    def mark_watched_now(self):
+        path = self.player.current_path()
+        if not path or self.sync is None:
+            return
+
+        def job():
+            self.sync.match(path)
+            return self.sync.mark_watched(path)
+
+        self._sync_run(job, "Mark watched")
+
+    def _sync_match_file(self, path):
+        if self.sync is None:
+            return
+        if str(path) in self.sync.matches:
+            return
+
+        def job():
+            result = self.sync.match(path)
+            guess = result["guess"]
+            bits = [guess.title]
+            if guess.season is not None and guess.episode is not None:
+                bits.append(f"S{guess.season:02d}E{guess.episode:02d}")
+            if result.get("anilist"):
+                bits.append("AniList " + str(result["anilist"][0]["title"]))
+            if result.get("simkl"):
+                bits.append("Simkl match")
+            return [{"provider": "Match", "action": " ".join(bits), "ok": True}]
+
+        self._sync_run(job, "Match")
+
+    def _sync_drain(self):
+        while True:
+            try:
+                message = self._sync_queue.get_nowait()
+            except _queue.Empty:
+                return
+            self._sync_log.append(message)
+            self.statusBar().showMessage(message, 6000)
+
+    def show_sync_log(self):
+        if not self._sync_log:
+            QMessageBox.information(self, "Sync log", "Nothing yet.")
+            return
+        QMessageBox.information(self, "Sync log", "\n".join(self._sync_log[-40:]))
+
     # -- playback ---------------------------------------------------------
     def open_file_dialog(self):
         start = str(self.settings.value("last_folder", str(Path.home())))
@@ -1181,6 +1423,8 @@ class MainWindow(QMainWindow):
         if subtitle is not None:
             QTimer.singleShot(300, lambda p=path, s=subtitle: self._apply_auto_subtitle(p, s))
         self._add_recent(path)
+        self._sync_match_file(path)
+        self._sync_was_playing = False
         self.setWindowTitle(f"{APP_NAME} {APP_VERSION} - {path.name}")
 
     def _apply_auto_subtitle(self, video: Path, subtitle: Path):
@@ -1300,6 +1544,7 @@ class MainWindow(QMainWindow):
         self.player.toggle_pause()
 
     def stop(self):
+        self._sync_fire("stop")
         self.player.stop()
         self.seek.setValue(0)
         self.time_label.setText("0:00 / 0:00")
@@ -1472,7 +1717,15 @@ class MainWindow(QMainWindow):
             icon = QStyle.SP_MediaPause if playing else QStyle.SP_MediaPlay
             self.btn_play.setIcon(self.style().standardIcon(icon))
             self._auto_pick_embedded_subtitle()
+            self._sync_drain()
+            if playing and not self._sync_was_playing:
+                self._sync_fire("play")
+            elif not playing and self._sync_was_playing:
+                self._sync_fire("pause")
+            self._sync_was_playing = playing
             state = self.player.state()
+            if state == vlc.State.Ended:
+                self._sync_fire("stop")
             if state == vlc.State.Ended and self._auto_next and self.playlist_files:
                 self.next_file()
         except Exception:

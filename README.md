@@ -59,6 +59,36 @@ The app's own code is MIT (see `LICENSE`). It links against libVLC 3 (LGPL-2.1-o
 PySide6 (LGPL-3.0) and python-vlc (LGPL-2.1); those components are distributed unmodified, dynamically
 linked, and their licences are in `NOTICE`.
 
+## Watch sync (Simkl, AniList, AniDB)
+
+Menu **Sync** -> *Watch sync settings*. Everything is off until you fill in your own
+account details, and **dry run is on by default**: the app writes to the sync log what it
+*would* send and sends nothing until you untick it.
+
+What each service can actually do (checked against their own documentation):
+
+| | Simkl | AniList | AniDB |
+|---|---|---|---|
+| Live progress while watching | yes - `/scrobble/start`, `/pause`, `/stop` with a 0-100 value | no scrobbling at all | no |
+| Mark watched | yes - `/sync/history` (one episode, a season or the whole show) | yes - `SaveMediaListEntry` with `progress` and `status` | yes - `MYLISTADD ... generic=1&viewed=1` over the UDP API |
+| Auth | OAuth 2.0 or the PIN/device flow (no client secret) | OAuth 2.0 implicit grant or auth-pin; token lasts about a year, no refresh, no scopes | account + a **registered** client name and version |
+| Rate limits | 10 GET/s, 1 POST/s per client | 90 requests/min (30/min while the API is degraded) | ~1 UDP packet per 2 s, HTTP API one page per 2 s |
+| Episode identity | Simkl IDs, IMDb/TMDB/TVDB/MAL/AniDB ids, anime uses AniDB-canonical numbering | AniList media id + episode number | anime id + episode number (or the file's ed2k hash) |
+
+Setup:
+
+- **Simkl**: create an app in your Simkl developer settings, paste the `client_id`, then use
+  the PIN flow (the app shows the code, you approve it at simkl.com/pin).
+- **AniList**: create an application in your AniList developer settings with the redirect
+  `https://anilist.co/api/v2/oauth/pin`, authorise, and paste the token the page gives you.
+- **AniDB**: needs a client name/version registered with AniDB (their client registration
+  page) plus your account. Without that registration the UDP API refuses to authenticate,
+  so AniDB stays read-only for matching until it is done.
+
+Honest limits: AniList has no partial-progress reporting, so a file only lands on your list
+once it passes the watched threshold; AniDB has no percentage either - an episode is viewed
+or not; Simkl wants one call per user action (play, pause, stop) and no heartbeat.
+
 ## Licence
 
 - The VidLab Desktop application code in this repository: MIT.
