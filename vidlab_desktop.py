@@ -1811,7 +1811,39 @@ def make_icon() -> QIcon:
     return QIcon(pixmap)
 
 
+def _selftest() -> int:
+    """--selftest: prove the shipped bundle can start libVLC and has the sync module.
+
+    A windowed Windows build has no console, so the result goes to a file that the
+    build workflow reads back.
+    """
+    report = {"sync": syncmod is not None, "app": APP_VERSION}
+    try:
+        report["libvlc"] = vlc.libvlc_get_version()
+        if isinstance(report["libvlc"], bytes):
+            report["libvlc"] = report["libvlc"].decode("utf-8", "replace")
+        instance = vlc.Instance("--intf=dummy")
+        report["instance"] = instance is not None
+        player = instance.media_player_new() if instance else None
+        report["player"] = player is not None
+        if player is not None:
+            media = instance.media_new("")
+            report["media_ok"] = media is not None
+    except Exception as error:                          # noqa: BLE001
+        report["error"] = str(error)
+    if syncmod is not None:
+        try:
+            report["guess"] = syncmod.parse_filename("Show S01E02 1080p.mkv").episode
+        except Exception as error:                      # noqa: BLE001
+            report["sync_error"] = str(error)
+    target = Path(tempfile.gettempdir()) / "vidlab_selftest.json"
+    target.write_text(json.dumps(report), encoding="utf-8")
+    return 0 if report.get("player") and report.get("sync") else 1
+
+
 def main():
+    if "--selftest" in sys.argv:
+        return _selftest()
     QApplication.setApplicationName(APP_NAME)
     QApplication.setOrganizationName(ORG_NAME)
     app = QApplication(sys.argv)
