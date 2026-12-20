@@ -745,7 +745,8 @@ class SyncSettingsDialog(QDialog):
             "VidLab reports what you watch to these services. Each one needs its own "
             "app registration: Simkl needs a client ID from your developer settings, "
             "AniList needs an access token, AniDB needs your account plus a registered "
-            "client name and version. Keys stay on this computer."
+            "client name and version. Keys stay on this computer. This build previews "
+            "matches only and cannot write to any account."
         )
         intro.setWordWrap(True)
         outer.addWidget(intro)
@@ -773,6 +774,22 @@ class SyncSettingsDialog(QDialog):
         outer.addLayout(form)
 
         live_possible = bool(syncmod is not None and getattr(syncmod, "LIVE_SYNC", False))
+        if not live_possible:
+            # This build cannot write anywhere, so asking for tokens or an AniDB password
+            # would collect secrets that have no use. Hide the fields and clear them.
+            for widget in (self.simkl_token, self.anilist_token, self.anidb_pass):
+                label = form.labelForField(widget)
+                widget.clear()
+                widget.setEnabled(False)
+                widget.setVisible(False)
+                if label is not None:
+                    label.setVisible(False)
+            live_note = QLabel(
+                "Sign-in fields are hidden in this build because it cannot write to any "
+                "account. They appear when live sync is enabled."
+            )
+            live_note.setWordWrap(True)
+            outer.addWidget(live_note)
         self.dry_run = QCheckBox(
             "Dry run - log what would be sent, send nothing"
             if live_possible
@@ -809,7 +826,8 @@ class SyncSettingsDialog(QDialog):
         if syncmod is None:
             self.result_label.setText("Sync module missing from this build.")
             return
-        client = syncmod.AniListClient(token=self.anilist_token.text().strip(), dry_run=False)
+        token = self.anilist_token.text().strip() if self.anilist_token.isEnabled() else ""
+        client = syncmod.AniListClient(token=token, dry_run=True)
         guess = syncmod.parse_filename("Cowboy Bebop S01E01.mkv")
         try:
             found = client.search(guess)
@@ -836,15 +854,15 @@ class SyncSettingsDialog(QDialog):
         for stale in ("sync/simkl/token", "sync/anilist/token", "sync/anidb/password"):
             s.remove(stale)
         s.sync()
+        live_possible = bool(syncmod is not None and getattr(syncmod, "LIVE_SYNC", False))
         secrets = {
-            "simkl": self.simkl_token.text().strip(),
-            "anilist": self.anilist_token.text().strip(),
-            "anidb": self.anidb_pass.text(),
+            "simkl": self.simkl_token.text().strip() if live_possible else "",
+            "anilist": self.anilist_token.text().strip() if live_possible else "",
+            "anidb": "",
         }
-        if syncmod is not None and syncmod.secret_store_available():
+        if live_possible and syncmod is not None and syncmod.secret_store_available():
             for name, value in (("simkl-token", secrets["simkl"]),
-                                ("anilist-token", secrets["anilist"]),
-                                ("anidb-password", secrets["anidb"])):
+                                ("anilist-token", secrets["anilist"])):
                 syncmod.save_secret(name, value)
         return secrets
 

@@ -53,6 +53,33 @@ pip install -r requirements.txt
 pyinstaller --noconfirm vidlab.spec
 ```
 
+## Status of the sync feature in this build
+
+Sync is **lookup and preview only**. A single switch, `LIVE_SYNC = False` in
+`sync_providers.py`, forces every provider client into dry run, so this build cannot write
+to a Simkl, AniList or AniDB account. Dry run still performs the real match lookup and shows
+the exact request it would send.
+
+- Every watched update requires explicit confirmation in the app: matched title, season and
+  episode are shown, and ambiguous matches (several entries for one title), missing episode
+  numbers and no-match results are refused rather than guessed.
+- The update rules are non-destructive: existing progress is never lowered, and entries
+  marked completed, dropped or paused are left alone. Simkl uses the explicit add-to-history
+  call; no removal calls exist in the client.
+- AniDB writes and AniDB password collection are disabled. AniDB's UDP AUTH command sends
+  the account password in clear text with no TLS, so there is no supported way to
+  authenticate without exposing it. Read-only matching only.
+
+Credentials: OAuth tokens and passwords are stored in the OS credential store through
+`keyring` (Windows Credential Manager / DPAPI). The app's settings file holds only
+non-secret values - Simkl `client_id`, AniDB username and registered client name/version,
+and the dry-run flag. No token or password is ever written to disk by the app.
+
+Tests: `python test_sync.py` runs the sync suite against local mock AniList and Simkl
+endpoints (18 checks covering matching, the confirmation gate, refusal to lower progress,
+protection of completed/dropped/paused entries, and dry run issuing no writes). The Windows
+build runs this suite plus a packaged-app self-test before publishing.
+
 ## Licences
 
 The app's own code is MIT (see `LICENSE`). It links against libVLC 3 (LGPL-2.1-or-later), Qt 6 /
