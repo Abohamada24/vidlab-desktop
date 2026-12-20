@@ -62,6 +62,7 @@ jobs:
           if (-not $r.player) { throw "libVLC did not start inside the bundle" }
           if (-not $r.sync) { throw "the sync module is missing from the bundle" }
           if ($r.guess -ne 2) { throw "episode parsing failed inside the bundle" }
+          if (-not $r.keystore) { throw "the Windows credential store is not available in the bundle" }
 
       - name: Smoke test the built app
         shell: pwsh
