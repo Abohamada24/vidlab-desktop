@@ -690,7 +690,17 @@ class SyncManager:
         return None
 
     def _anidb_match(self, path):
-        return None     # needs the ed2k hash and a registered client; see AniDbClient
+        """(aid, episode number) for the AniDB MyList write, when a match exists."""
+        cached = self.matches.get(str(path), {})
+        entries = cached.get("anidb") or []
+        guess = self._guess(path)
+        if not entries or guess.episode is None:
+            return None
+        first = entries[0]
+        aid = first[0] if isinstance(first, (list, tuple)) else None
+        if not aid:
+            return None
+        return (aid, guess.episode)
 
     def _guess(self, path):
         cached = self.matches.get(str(path))
