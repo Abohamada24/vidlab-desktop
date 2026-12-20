@@ -772,9 +772,22 @@ class SyncSettingsDialog(QDialog):
         form.addRow("AniDB client version", self.anidb_version)
         outer.addLayout(form)
 
-        self.dry_run = QCheckBox("Dry run - log what would be sent, send nothing")
-        self.dry_run.setChecked(str(settings.value("sync/dry_run", "true")).lower() != "false")
+        live_possible = bool(syncmod is not None and getattr(syncmod, "LIVE_SYNC", False))
+        self.dry_run = QCheckBox(
+            "Dry run - log what would be sent, send nothing"
+            if live_possible
+            else "Dry run only - this build cannot write to your accounts"
+        )
+        self.dry_run.setChecked(True)
+        self.dry_run.setEnabled(live_possible)
         outer.addWidget(self.dry_run)
+
+        note = QLabel(
+            "Tokens and passwords are kept in memory for this session only. They are not "
+            "written to disk; a later build will put them in the Windows credential store."
+        )
+        note.setWordWrap(True)
+        outer.addWidget(note)
 
         self.result_label = QLabel("")
         self.result_label.setWordWrap(True)
@@ -810,16 +823,21 @@ class SyncSettingsDialog(QDialog):
             self.result_label.setText("AniList reachable but returned nothing.")
 
     def save(self):
+        """Persist only non-secret identifiers; hand the secrets back for this session."""
         s = self.settings
         s.setValue("sync/simkl/client_id", self.simkl_client.text().strip())
-        s.setValue("sync/simkl/token", self.simkl_token.text().strip())
-        s.setValue("sync/anilist/token", self.anilist_token.text().strip())
         s.setValue("sync/anidb/username", self.anidb_user.text().strip())
-        s.setValue("sync/anidb/password", self.anidb_pass.text())
         s.setValue("sync/anidb/client", self.anidb_client.text().strip() or "vidlab")
         s.setValue("sync/anidb/client_version", self.anidb_version.value())
         s.setValue("sync/dry_run", "true" if self.dry_run.isChecked() else "false")
+        for stale in ("sync/simkl/token", "sync/anilist/token", "sync/anidb/password"):
+            s.remove(stale)
         s.sync()
+        return {
+            "simkl": self.simkl_token.text().strip(),
+            "anilist": self.anilist_token.text().strip(),
+            "anidb": self.anidb_pass.text(),
+        }
 
 
 class MainWindow(QMainWindow):
@@ -1220,9 +1238,17 @@ class MainWindow(QMainWindow):
 
     # -- watch sync -------------------------------------------------------
     def _dry_run(self):
+        if syncmod is None or not getattr(syncmod, "LIVE_SYNC", False):
+            return True
         return str(self.settings.value("sync/dry_run", "true")).lower() != "false"
 
     def _set_dry_run(self, on):
+        if syncmod is None or not getattr(syncmod, "LIVE_SYNC", False):
+            self.act_dry_run.setChecked(True)
+            self.statusBar().showMessage(
+                "This build is dry-run only: nothing is ever sent to your accounts", 6000
+            )
+            return
         self.settings.setValue("sync/dry_run", "true" if on else "false")
         if syncmod:
             self.sync = syncmod.SyncManager(self.settings, dry_run=on)
@@ -1236,10 +1262,15 @@ class MainWindow(QMainWindow):
             return
         dialog = SyncSettingsDialog(self.settings, self)
         if dialog.exec() == QDialog.Accepted:
-            dialog.save()
+            secrets = dialog.save()
             self.sync = syncmod.SyncManager(self.settings, dry_run=self._dry_run())
-            self.act_dry_run.setChecked(self._dry_run())
-            self.statusBar().showMessage("Sync settings saved", 4000)
+            self.sync.simkl.token = secrets.get("simkl", "")
+            self.sync.anilist.token = secrets.get("anilist", "")
+            self.sync.anidb.password = secrets.get("anidb", "")
+            self.act_dry_run.setChecked(True)
+            self.statusBar().showMessage(
+                "Sync settings saved (tokens kept in memory only, dry run on)", 6000
+            )
 
     def _sync_run(self, job, label):
         """Run a sync job off the GUI thread and report the outcome through the queue."""

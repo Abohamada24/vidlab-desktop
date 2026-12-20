@@ -45,6 +45,11 @@ ANIDB_UDP_PORT = 9000
 
 WATCHED_PERCENT = 80.0          # Simkl's default "watched" threshold
 
+# Writes are disabled in the public build until season/episode identity, progress
+# merging and credential storage are verified. Everything still runs and logs the
+# exact payload; nothing leaves the machine.
+LIVE_SYNC = False
+
 VIDEO_TAG = re.compile(
     r"\b(480p|720p|1080p|2160p|4k|uhd|bluray|blu-ray|brrip|bdrip|webrip|web-dl|webdl|"
     r"hdtv|dvdrip|x264|x265|h264|h265|hevc|avc|aac|ac3|dts|ddp?5\.1|10bit|8bit|"
@@ -169,7 +174,7 @@ class SimklClient:
     def __init__(self, client_id="", token="", dry_run=True):
         self.client_id = client_id
         self.token = token
-        self.dry_run = dry_run
+        self.dry_run = dry_run or not LIVE_SYNC
         self.sent = []          # dry-run log: what would have been sent
 
     # -- auth -----------------------------------------------------------
@@ -297,7 +302,7 @@ class AniListClient:
 
     def __init__(self, token="", dry_run=True):
         self.token = token
-        self.dry_run = dry_run
+        self.dry_run = dry_run or not LIVE_SYNC
         self.sent = []
 
     def _graphql(self, query, variables):
@@ -352,7 +357,7 @@ class AniDbClient:
         self.client_name = client_name
         self.client_version = int(client_version)
         self.api_key = api_key
-        self.dry_run = dry_run
+        self.dry_run = dry_run or not LIVE_SYNC
         self.sent = []
         self.session = None
         self._last_packet = 0.0
@@ -578,7 +583,7 @@ class SyncManager:
 
     def __init__(self, settings=None, dry_run=True):
         self.settings = settings
-        self.dry_run = dry_run
+        self.dry_run = dry_run or not LIVE_SYNC
         self.simkl = SimklClient(dry_run=dry_run)
         self.anilist = AniListClient(dry_run=dry_run)
         self.anidb = AniDbClient(dry_run=dry_run)
@@ -589,12 +594,19 @@ class SyncManager:
 
     # -- configuration ---------------------------------------------------
     def load(self, settings):
+        """Only non-secret identifiers come from disk.
+
+        Tokens and passwords are never written to the settings file: they live in
+        memory for the session only, until they move to the Windows credential
+        store.
+        """
         self.simkl.client_id = str(settings.value("sync/simkl/client_id", "") or "")
-        self.simkl.token = str(settings.value("sync/simkl/token", "") or "")
-        self.anilist.token = str(settings.value("sync/anilist/token", "") or "")
         self.anidb.username = str(settings.value("sync/anidb/username", "") or "")
         self.anidb.client_name = str(settings.value("sync/anidb/client", "vidlab") or "vidlab")
         self.anidb.client_version = int(settings.value("sync/anidb/client_version", 1) or 1)
+        for stale in ("sync/simkl/token", "sync/anilist/token", "sync/anidb/password"):
+            if settings.contains(stale):
+                settings.remove(stale)
 
     def enabled(self):
         return {
