@@ -45,6 +45,20 @@ jobs:
           if (-not (Test-Path "dist/VidLab/VidLab.exe")) { throw "VidLab.exe was not produced" }
           Get-ChildItem dist/VidLab | Select-Object Name
 
+      - name: Self test the bundled app
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:TEMP "vidlab_selftest.json"
+          if (Test-Path $out) { Remove-Item $out }
+          Start-Process -FilePath "dist/VidLab/VidLab.exe" -ArgumentList "--selftest" -Wait
+          Start-Sleep -Seconds 2
+          if (-not (Test-Path $out)) { throw "self test produced no result file" }
+          Get-Content $out
+          $r = Get-Content $out -Raw | ConvertFrom-Json
+          if (-not $r.player) { throw "libVLC did not start inside the bundle" }
+          if (-not $r.sync) { throw "the sync module is missing from the bundle" }
+          if ($r.guess -ne 2) { throw "episode parsing failed inside the bundle" }
+
       - name: Smoke test the built app
         shell: pwsh
         run: |
